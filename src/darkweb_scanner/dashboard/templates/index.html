@@ -1015,7 +1015,7 @@
         </div>
 
         <div class="info-banner" style="margin-bottom:14px">
-          📧 Emails will be checked against HIBP breach database (requires <code>HIBP_API_KEY</code> in .env) and searched in your dark web hits.<br/>
+          📧 Emails will be checked against the XposedOrNot breach database (free, no API key) and searched in your dark web hits.<br/>
           👤 Names and keywords will be searched across all captured dark web context.
         </div>
 
@@ -3043,7 +3043,7 @@
             </div>`).join('')}
         </div>`;
       } else if (!t.error) {
-        html += `<div style="color:var(--green);font-size:.82rem;margin-bottom:12px">✓ No breaches found in HIBP</div>`;
+        html += `<div style="color:var(--green);font-size:.82rem;margin-bottom:12px">✓ No breaches found in XposedOrNot</div>`;
       }
     }
 
