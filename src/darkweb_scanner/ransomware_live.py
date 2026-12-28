@@ -19,8 +19,28 @@ RW_V2_BASE     = "https://api.ransomware.live/v2"
 API_KEY        = os.getenv("RANSOMWARE_LIVE_API_KEY", "")
 TIMEOUT        = 20
 
+# Norway-only: drives the victim feeds, KPIs and CSIRT list that keep the
+# platform's Norwegian focus.
 NORDIC_ISO2 = {"NO"}
-NORDIC_NAMES = {"NO": "Norway"}
+NORDIC_NAMES = {
+    "NO": "Norway",
+    "SE": "Sweden",
+    "DK": "Denmark",
+    "FI": "Finland",
+    "IS": "Iceland",
+}
+# Wider Nordic region — used only by the press feed, so the press panel stays
+# lively while the victim/KPI filters above remain Norway-only.
+NORDIC_PRESS_ISO2 = {"NO", "SE", "DK", "FI", "IS"}
+# Nordic ccTLDs — used to recover press items the API left untagged or
+# mis-tagged by country (its /press country filter is incomplete).
+NORDIC_TLDS = {
+    ".no": "NO",
+    ".se": "SE",
+    ".dk": "DK",
+    ".fi": "FI",
+    ".is": "IS",
+}
 
 
 def has_pro_key() -> bool:
@@ -257,13 +277,30 @@ def get_press_all(country: str = None, year: str = None, month: str = None) -> l
 def get_nordic_press(limit: int = 30) -> list:
     seen = set()
     out  = []
-    for iso2 in NORDIC_ISO2:
+
+    def _add(item: dict, iso2: str) -> None:
+        key = item.get("url") or item.get("title", "")
+        if key and key in seen:
+            return
+        seen.add(key)
+        item["_nordic_country"] = NORDIC_NAMES.get(iso2, iso2)
+        out.append(item)
+
+    # 1) Country-tagged press for each Nordic country.
+    for iso2 in NORDIC_PRESS_ISO2:
         for item in get_press_recent(country=iso2):
-            key = item.get("url") or item.get("title", "")
-            if key not in seen:
-                seen.add(key)
-                item["_nordic_country"] = NORDIC_NAMES.get(iso2, iso2)
-                out.append(item)
+            _add(item, iso2)
+
+    # 2) Recover items with a Nordic ccTLD that the API left untagged or
+    #    mis-tagged (so new Norwegian/Nordic segments still surface even when
+    #    the per-country filter misses them).
+    for item in get_press_recent():
+        domain = (item.get("domain") or "").lower()
+        for tld, iso2 in NORDIC_TLDS.items():
+            if domain.endswith(tld):
+                _add(item, iso2)
+                break
+
     out.sort(key=lambda x: x.get("date", ""), reverse=True)
     return out[:limit]
 

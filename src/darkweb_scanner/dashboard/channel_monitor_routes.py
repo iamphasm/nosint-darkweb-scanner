@@ -287,15 +287,30 @@ async def _run_channel_monitor(job_id: str, config: dict, output_dir: Path, cred
             _jobs[job_id]["ended_at"] = datetime.utcnow().isoformat()
         return
 
-    session_file = CHANNEL_MONITOR_DIR / "channel_monitor"
+    # Reuse the same session that `make telegram-auth` authorizes, so a single
+    # authentication enables both the CLI scraper and the dashboard Channel
+    # Monitor. telethon appends ".session", so strip the suffix here.
+    tg_session = os.getenv("TELEGRAM_SESSION_PATH", str(DATA_DIR / "telegram.session"))
+    session_file = str(Path(tg_session).with_suffix(""))
 
     try:
         client = TelegramClient(
-            str(session_file),
+            session_file,
             int(creds["api_id"]),
             creds["api_hash"],
         )
-        await client.start(phone=creds["phone"])
+        # Connect WITHOUT interactive login: this worker runs in a background
+        # thread with no stdin, so telethon's start() code prompt would raise.
+        await client.connect()
+        if not await client.is_user_authorized():
+            log("[✗] Telegram session is not authorized.")
+            log("[i] Authenticate once on the server with: make telegram-auth")
+            with _jobs_lock:
+                _jobs[job_id]["status"] = "error"
+                _jobs[job_id]["error"] = "Telegram session not authorized — run 'make telegram-auth'"
+                _jobs[job_id]["ended_at"] = datetime.utcnow().isoformat()
+            await client.disconnect()
+            return
         me = await client.get_me()
         log(f"[+] Connected as @{me.username or me.first_name}")
     except Exception as e:

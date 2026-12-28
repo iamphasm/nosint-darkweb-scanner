@@ -56,7 +56,7 @@ Key `.env` variables:
 | `VIRUSTOTAL_API_KEY` | VirusTotal for IP/domain lookups |
 | `OTX_API_KEY` | AlienVault OTX threat feeds |
 | `RANSOMWARE_LIVE_API_KEY` | Ransomware.live PRO API |
-| `HIBP_API_KEY` | Have I Been Pwned breach lookups |
+| _(none)_ | Email breach lookups use XposedOrNot — free, no key needed |
 | `TELEGRAM_API_ID` / `TELEGRAM_API_HASH` | Telegram channel monitoring |
 
 See `.env.example` for the full list.

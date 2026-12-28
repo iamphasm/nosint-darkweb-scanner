@@ -3,8 +3,10 @@ Dashboard blueprint — all protected routes.
 """
 
 import json
+import logging
 import os
 import ssl
+import threading
 import urllib.error
 import urllib.request
 import urllib3
@@ -16,6 +18,7 @@ from flask import Blueprint, Response, jsonify, redirect, render_template, reque
 from ..auth import hash_password, require_login, validate_password_strength
 from .storage_helper import get_storage
 
+logger = logging.getLogger(__name__)
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 dashboard_bp = Blueprint("dashboard", __name__)
@@ -1276,14 +1279,12 @@ def api_investigations_create():
         return jsonify({"error": "No valid targets provided"}), 400
 
     storage = get_storage()
-    api_key = os.getenv("HIBP_API_KEY", "")
 
     try:
         inv_id = asyncio.run(run_investigation(
             name=name,
             targets=valid,
             storage=storage,
-            api_key=api_key,
         ))
         return jsonify({"ok": True, "id": inv_id})
     except Exception as e:
@@ -1907,6 +1908,90 @@ def api_dns_enrich(inv_id: int):
     })
 
 
+# ── On-demand port scan + directory enumeration ────────────────────────────────
+# run_port_and_dir_scan() is synchronous and can take 30–60s, so run it in a
+# background thread and let the frontend poll /scan/status.
+_dns_scan_jobs: dict = {}          # inv_id -> {"ready": bool, "error": str|None}
+_dns_scan_lock = threading.Lock()
+
+
+def _collect_investigation_ips(result: dict) -> list:
+    """Gather all resolved IPv4/IPv6 addresses from a DNS investigation result."""
+    ips = set()
+    for ip in (result.get("dns_records", {}) or {}).get("A", []) or []:
+        if ip:
+            ips.add(ip)
+    for ip in (result.get("dns_records", {}) or {}).get("AAAA", []) or []:
+        if ip:
+            ips.add(ip)
+    for sub in result.get("subdomains_resolved", []) or []:
+        for ip in sub.get("ips", []) or []:
+            if ip:
+                ips.add(ip)
+    return sorted(ips)
+
+
+@dashboard_bp.route("/api/dns/investigations/<int:inv_id>/scan", methods=["POST"])
+@require_login
+def api_dns_scan(inv_id: int):
+    """Start a background port scan + directory enumeration for an investigation."""
+    storage = get_storage()
+    inv = storage.get_dns_investigation(inv_id)
+    if not inv:
+        return jsonify({"ok": False, "error": "not found"}), 404
+
+    with _dns_scan_lock:
+        job = _dns_scan_jobs.get(inv_id)
+        if job and not job.get("ready"):
+            return jsonify({"ok": True, "already_running": True})
+        _dns_scan_jobs[inv_id] = {"ready": False, "error": None}
+
+    domain = inv["domain"]
+    ip_list = _collect_investigation_ips(inv.get("result", {}) or {})
+
+    def run():
+        try:
+            from ..dns_crawler import run_port_and_dir_scan
+            scan = run_port_and_dir_scan(domain, ip_list)
+
+            # Merge results back into the stored investigation result.
+            inv2 = storage.get_dns_investigation(inv_id)
+            res = (inv2.get("result", {}) if inv2 else {}) or {}
+            res["port_scan"] = scan.get("port_scan", {})
+            res["dir_enum"] = scan.get("dir_enum", {})
+            res["port_scan_completed_at"] = scan.get("completed_at")
+            if scan.get("errors"):
+                res["port_scan_errors"] = scan["errors"]
+
+            with storage.get_session() as db_session:
+                from ..storage import DNSInvestigation
+                row = db_session.get(DNSInvestigation, inv_id)
+                if row:
+                    row.result_json = json.dumps(res)
+                    db_session.commit()
+
+            with _dns_scan_lock:
+                _dns_scan_jobs[inv_id] = {"ready": True, "error": None}
+        except Exception as e:
+            logger.exception("DNS port/dir scan failed for investigation %s", inv_id)
+            with _dns_scan_lock:
+                _dns_scan_jobs[inv_id] = {"ready": True, "error": str(e)}
+
+    threading.Thread(target=run, daemon=True, name=f"dns_scan_{inv_id}").start()
+    return jsonify({"ok": True, "ips": len(ip_list)})
+
+
+@dashboard_bp.route("/api/dns/investigations/<int:inv_id>/scan/status", methods=["GET"])
+@require_login
+def api_dns_scan_status(inv_id: int):
+    """Report whether a background port/dir scan has finished."""
+    with _dns_scan_lock:
+        job = _dns_scan_jobs.get(inv_id)
+    if not job:
+        return jsonify({"ready": False})
+    return jsonify({"ready": bool(job.get("ready")), "error": job.get("error")})
+
+
 @dashboard_bp.route("/api/dns/certs/<path:domain>", methods=["GET"], strict_slashes=False)
 @require_login
 def api_dns_certs(domain: str):
@@ -1915,25 +2000,40 @@ def api_dns_certs(domain: str):
     Returns rich cert data: issuer, validity, SANs, grouped by cert.
     """
     import json as _json
+    import time as _time
     import requests as _requests
 
     domain = domain.strip().lower().split("/")[0]
 
-    # Query crt.sh — use the deduplicated JSON endpoint
-    try:
-        resp = _requests.get(
-            f"https://crt.sh/?q=%.{domain}&output=json",
-            headers={"User-Agent": "NOsint-DNSCrawler/1.0", "Accept": "application/json"},
-            timeout=30,
-            verify=False,
-        )
-    except _requests.exceptions.Timeout:
-        return jsonify({"error": "crt.sh timed out — try again in a moment"}), 502
-    except Exception as e:
-        return jsonify({"error": f"crt.sh connection failed: {str(e)}"}), 502
+    # Query crt.sh — use the deduplicated JSON endpoint. crt.sh frequently
+    # rate-limits (HTTP 429) or sheds load (HTTP 502/503), so retry a few times
+    # with backoff before giving up.
+    resp = None
+    for attempt in range(3):
+        try:
+            resp = _requests.get(
+                f"https://crt.sh/?q=%.{domain}&output=json",
+                headers={"User-Agent": "NOsint-DNSCrawler/1.0", "Accept": "application/json"},
+                timeout=30,
+                verify=False,
+            )
+        except _requests.exceptions.Timeout:
+            resp = None
+        except Exception as e:
+            return jsonify({"error": f"crt.sh connection failed: {str(e)}"}), 502
 
+        if resp is not None and resp.status_code == 200:
+            break
+        if attempt < 2:
+            _time.sleep(1.5 * (attempt + 1))  # 1.5s, 3s backoff
+
+    if resp is None:
+        return jsonify({"error": "crt.sh timed out — try again in a moment"}), 502
+
+    if resp.status_code == 429:
+        return jsonify({"error": "crt.sh is rate-limiting right now (HTTP 429) — wait a minute and retry"}), 502
     if resp.status_code != 200:
-        return jsonify({"error": f"crt.sh returned HTTP {resp.status_code}"}), 502
+        return jsonify({"error": f"crt.sh is temporarily unavailable (HTTP {resp.status_code}) — try again shortly"}), 502
 
     try:
         raw = resp.json()

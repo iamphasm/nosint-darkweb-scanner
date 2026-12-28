@@ -478,7 +478,7 @@
     <button class="nav-tab" onclick="switchTab('projects', this)">📁 Projects</button>
     <button class="nav-tab" onclick="switchTab('paste', this)">📋 Paste Monitor</button>
     <button class="nav-tab" onclick="switchTab('dns', this)">🌐 DNS</button>
-    <button class="nav-tab" onclick="window.open('https://webcheck.phasm.no', '_blank')">🔍 Web Check</button>
+    <button class="nav-tab" onclick="window.open('http://localhost:3000', '_blank')">🔍 Web Check</button>
     <button class="nav-tab" onclick="switchTab('channelmonitor', this)">📡 Channel Monitor</button>
     <button class="nav-tab" onclick="switchTab('reports', this)">📄 Reports</button>
     <button class="nav-tab" onclick="switchTab('osint', this)">🧰 OSINT Toolkit</button>
@@ -666,7 +666,7 @@
   <div class="hd-grid" style="grid-template-columns:1fr 1fr;margin-bottom:0">
     <div class="hd-card">
       <div class="hd-card-hdr">
-        <div class="hd-card-title">📰 Ransomware Press — Norway Focus</div>
+        <div class="hd-card-title">📰 Ransomware Press — Nordic Focus</div>
         <button class="hd-card-action" onclick="hdLoadPress()">↻</button>
       </div>
       <div class="hd-card-body" id="hdPressFeed"><div style="color:var(--muted);font-size:.78rem">Loading press…</div></div>
@@ -1015,7 +1015,7 @@
         </div>
 
         <div class="info-banner" style="margin-bottom:14px">
-          📧 Emails will be checked against HIBP breach database (requires <code>HIBP_API_KEY</code> in .env) and searched in your dark web hits.<br/>
+          📧 Emails will be checked against the XposedOrNot breach database (free, no API key) and searched in your dark web hits.<br/>
           👤 Names and keywords will be searched across all captured dark web context.
         </div>
 
@@ -1626,7 +1626,12 @@
     hdInit();
     loadSessions();
     pollCrawlStatus();
-    setInterval(() => { fetchStats(); if (crawlActive) loadSessions(); }, 15000);
+    setInterval(() => {
+      fetchStats();
+      if (crawlActive) loadSessions();
+      // Keep the Nordic press feed live while the Home tab is open.
+      if (document.getElementById('panel-home').classList.contains('active')) hdLoadPress();
+    }, 15000);
     setInterval(pollCrawlStatus, 5000);
   });
 
@@ -3038,7 +3043,7 @@
             </div>`).join('')}
         </div>`;
       } else if (!t.error) {
-        html += `<div style="color:var(--green);font-size:.82rem;margin-bottom:12px">✓ No breaches found in HIBP</div>`;
+        html += `<div style="color:var(--green);font-size:.82rem;margin-bottom:12px">✓ No breaches found in XposedOrNot</div>`;
       }
     }
 
@@ -5516,14 +5521,22 @@
     } catch(e) { el.innerHTML = '<div style="color:var(--muted);font-size:.78rem">Error loading press</div>'; }
   }
 
+  const HD_NORDIC_FLAG = { NO:'🇳🇴', SE:'🇸🇪', DK:'🇩🇰', FI:'🇫🇮', IS:'🇮🇸' };
+  const HD_NAME2ISO    = { Norway:'NO', Sweden:'SE', Denmark:'DK', Finland:'FI', Iceland:'IS' };
+
   function hdPressItem(p) {
     const title = p.title || p.headline || 'Untitled';
     const url   = p.url || p.link || '#';
     const date  = (p.date||p.published||'').slice(0,10);
     const src   = p.source || p.group || '';
+    const iso   = (p.country || HD_NAME2ISO[p._nordic_country] || '').toUpperCase();
+    const flag  = HD_NORDIC_FLAG[iso] || '';
+    const label = p._nordic_country || iso;
+    const tag   = label ? `<span class="hd-nordic-tag">${flag ? flag + ' ' : ''}${esc(label)}</span>` : '';
+    const meta  = [src, date].filter(Boolean).map(esc).join(' · ');
     return `<div class="hd-press-item">
       <div class="hd-press-title"><a href="${esc(url)}" target="_blank" rel="noopener">${esc(title)}</a></div>
-      <div class="hd-press-meta">${esc(src)}${src && date ? ' · ' : ''}${esc(date)}</div>
+      <div class="hd-press-meta">${meta}${tag}</div>
     </div>`;
   }
 
